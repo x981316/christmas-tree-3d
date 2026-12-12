@@ -1930,7 +1930,7 @@ window.__fatal = null;
   let bgm = null;
   function ensureBgm() {
     if (bgm) return;
-    bgm = new Audio('audio/mix_final_v10.wav');
+    bgm = new Audio('mix_final_v10.wav');
     bgm.loop = true;
     bgm.volume = 0.9;
     bgm.play().catch(() => { /* 浏览器自动播放被拦截时，点击页面后再播 */ });
