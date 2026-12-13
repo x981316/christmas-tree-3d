@@ -1603,6 +1603,21 @@ window.__fatal = null;
   function getCamera(t) {
     let angle, radius, camY, lookX = 0, lookY = 0, lookZ = 0, bank = 0, fov = 45;
 
+    // 18 秒开场之后：进入永无止境的缓慢环绕镜头，让画面一直流动
+    const tLoop = Math.max(t, 0);
+    if (tLoop > 18.0) {
+      const dt = tLoop - 18.0;
+      const base = 6.2831853;
+      angle = base + dt * 0.18;                       // 缓慢绕树旋转
+      radius = 11.1 + Math.sin(dt * 0.23) * 0.35;     // 呼吸般远近起伏
+      camY = 0.28 + Math.sin(dt * 0.50) * 0.10;
+      lookX = -1.58 + Math.sin(dt * 0.12) * 0.12;
+      lookY = -0.32;
+      bank = 0.0;
+      fov = 44;
+      return { eye: [Math.sin(angle) * radius + lookX, Math.max(floorY + 0.30, camY), Math.cos(angle) * radius], center: [lookX, lookY, lookZ], up: [Math.sin(bank), Math.cos(bank), 0], fov, lookX };
+    }
+
     if (t < 2.5) {
       if (t < 1.0) {
         // 0-1s: Razor-sharp wide framing showing all 3 gilded geometric star-rings spinning & converging!
@@ -1738,35 +1753,8 @@ window.__fatal = null;
   const elTag = document.getElementById('elTag');
 
   function updateTypography(t) {
-    const fadeOut = 1.0 - smoothstep(17.55, 18.0, t) * 0.15;
-    function setReveal(el, t0, dy) {
-      if (t < t0) { el.style.opacity = '0'; el.style.transform = `translateY(${dy}px)`; return; }
-      const s = spring(t - t0, 10.5, 0.88);
-      const op = smoothstep(t0, t0 + 0.42, t) * fadeOut;
-      el.style.opacity = op.toFixed(4);
-      el.style.transform = `translateY(${((1 - s) * dy).toFixed(2)}px)`;
-    }
-    setReveal(elEyebrow, 13.20, 18);
-    setReveal(elLine1, 13.34, 28);
-    setReveal(elLine2, 13.48, 28);
-    setReveal(elSub, 13.78, 20);
-    setReveal(elTag, 13.95, 12);
-
-    if (t < 13.62) {
-      elRule.style.opacity = '0';
-      elRule.style.transform = 'scaleX(0)';
-    } else {
-      const rs = spring(t - 13.62, 12.0, 0.85);
-      elRule.style.opacity = (smoothstep(13.62, 13.95, t) * fadeOut).toFixed(4);
-      elRule.style.transform = `scaleX(${Math.max(0, rs).toFixed(4)})`;
-      // Haute-joaillerie restrained molten-gold shimmer sweep across headline & gold divider rule!
-      const sweep = clamp((t - 13.85) / 3.8, 0, 1);
-      const posPct = (100 - sweep * 100).toFixed(2);
-      const posPct2 = (100 - clamp((t - 14.05) / 3.8, 0, 1) * 100).toFixed(2);
-      elLine1.style.backgroundPosition = `${posPct}% 50%`;
-      elLine2.style.backgroundPosition = `${posPct2}% 50%`;
-      elRule.style.backgroundPosition = `${posPct}% 50%`;
-    }
+    // 标题文案已按需求移除，保留空函数避免调用报错
+    return;
   }
 
   window.render = function(t) {
@@ -1857,7 +1845,7 @@ window.__fatal = null;
     window.ready = true;
   });
 
-  // 浏览器实时播放：按时间轴逐帧驱动 18s 开场动画，并自动加载背景音乐
+  // 浏览器实时播放：按时间轴逐帧驱动开场动画，18s 后进入永续环绕流动，不停止
   let bgm = null;
   function ensureBgm() {
     if (bgm) return;
@@ -1871,7 +1859,7 @@ window.__fatal = null;
     const start = performance.now();
     function frame(now) {
       const t = (now - start) / 1000;
-      if (typeof window.render === 'function') window.render(Math.min(t, 18));
+      if (typeof window.render === 'function') window.render(t);
       requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
