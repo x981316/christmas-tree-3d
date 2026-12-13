@@ -306,6 +306,8 @@ window.__fatal = null;
     uniform float uHeight;
     uniform float uBeatPulse;
     uniform float uReflect; // +1.0 normal, -1.0 live shimmering star-sea reflection pass!
+    uniform float uAspect;
+    uniform float uTitleFade;
     out vec3 vCol;
     out float vKind;
     out float vAlpha;
@@ -332,6 +334,27 @@ window.__fatal = null;
       float kind = aMeta.z;
       float aux = aMeta.w;
       float alpha = 1.0;
+
+      // 左上角二维投影鎏金标题粒子：kind 13
+      if (kind > 12.5) {
+        float px = aPos.x, py = aPos.y;
+        // 布局：左上角，保留安全边距；两行文字占画面左上区域
+        float left = 0.075, topPad = 0.10;
+        float boxW = 0.52, boxH = 0.30;
+        vec2 ndc = vec2(left + px * boxW, (1.0 - topPad) - py * boxH) * 2.0 - 1.0;
+        ndc.x /= uAspect;
+        gl_Position = vec4(ndc, 0.0, 1.0);
+        // 颜色随时间在暖金 / 香槟金 / 亮金之间流动
+        float flow = 0.5 + 0.5 * sin(uTime * 0.85 + aux * 6.2831 + px * 6.0);
+        col = mix(vec3(0.90, 0.62, 0.16), vec3(1.00, 0.88, 0.50), flow);
+        col = mix(col, vec3(1.00, 0.97, 0.88), flow * 0.35);
+        vCol = col;
+        vKind = kind;
+        vAlpha = alpha * uTitleFade;
+        // 轻微呼吸闪烁
+        gl_PointSize = sz * uHeight * 0.9 * (0.85 + 0.3 * sin(uTime * 2.0 + aux * 6.2831));
+        return;
+      }
 
       const float floorY = -2.65;
       const float baseY = -1.52;
@@ -913,6 +936,11 @@ window.__fatal = null;
         float vStreak = exp(-abs(p.x) * 22.0) * exp(-abs(p.y) * 1.10) * 1.10;
         float hGlint = exp(-abs(p.y) * 22.0) * exp(-abs(p.x) * 4.2) * 0.55;
         shape = core * 1.35 + vStreak + hGlint;
+      } else if (vKind > 12.5) {
+        // 标题金粉粒子：柔和发光圆点 + 细小微闪
+        float core = exp(-r2 * 9.0);
+        float glow = exp(-r * 3.6) * 0.30;
+        shape = core * 1.25 + glow;
       } else {
         // Ultra-crisp pinpoint diamond-glitter micro-sparkle (razor sharp, zero mushy blur!)
         float core = exp(-r2 * 13.5);
@@ -1606,6 +1634,64 @@ window.__fatal = null;
   bindAttr(1, colors, 3);
   bindAttr(2, metas, 4);
 
+  // =========================================================================
+  // 左上角鎏金颗粒英文标题：用离屏 canvas 把文字画成遮罩，采样笔画区域生成
+  // 二维投影金色粒子；颜色随时间在暖金/香槟金之间流动，成型旋转后浮现。
+  // =========================================================================
+  const xmasLines = ["Merry", "Christmas"];
+  const xmasParticle = (function () {
+    const W2 = 1024, H2 = 360;
+    const c = document.createElement('canvas');
+    c.width = W2; c.height = H2;
+    const cx = c.getContext('2d');
+    cx.clearRect(0, 0, W2, H2);
+    cx.fillStyle = '#fff';
+    cx.textAlign = 'center';
+    cx.textBaseline = 'middle';
+    cx.font = '700 150px Georgia, "Times New Roman", serif';
+    cx.fillText(xmasLines[0], W2 / 2, H2 * 0.30);
+    cx.font = '700 132px Georgia, "Times New Roman", serif';
+    cx.fillText(xmasLines[1], W2 / 2, H2 * 0.72);
+    const mask = cx.getImageData(0, 0, W2, H2).data;
+
+    const px = [], pc = [], pm = [];
+    const r = mulberry32(20261225);
+    // 在遮罩笔画区域撒粒子：覆盖全部笔画，密度按画布面积估算
+    const density = 11; // 每 11 像素采样一个点（密度越高字越饱满）
+    for (let y = 0; y < H2; y += density) {
+      for (let x = 0; x < W2; x += density) {
+        const idx = (y * W2 + x) * 4;
+        if (mask[idx + 3] > 128) {
+          // 笔画内加随机抖动，呈现颗粒松散感
+          const jx = (r() - 0.5) * density;
+          const jy = (r() - 0.5) * density;
+          const nx = (x + jx) / W2;   // 0..1
+          const ny = (y + jy) / H2;
+          px.push(nx, ny, 0);
+          // 金色基调：主体鎏金，少量香槟金/亮白高光
+          const g = r();
+          if (g < 0.66) { pc.push(1.0, 0.78, 0.26); }
+          else if (g < 0.88) { pc.push(1.0, 0.92, 0.62); }
+          else { pc.push(1.0, 0.98, 0.92); }
+          pm.push(0.020 + r() * 0.030, r(), 13.0, r());
+        }
+      }
+    }
+    const n = px.length / 3;
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    function b2(loc, data, size) {
+      const b = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+    }
+    b2(0, px, 3); b2(1, pc, 3); b2(2, pm, 4);
+    gl.bindVertexArray(null);
+    return { vao, count: n };
+  })();
+
   function perspective(fov, aspect, near, far) {
     const f = 1.0 / Math.tan(fov / 2), nf = 1 / (near - far);
     return new Float32Array([
@@ -1792,21 +1878,9 @@ window.__fatal = null;
     return cur;
   }
 
-  const elEyebrow = document.getElementById('elEyebrow');
-  const elLine1 = document.getElementById('elLine1');
-  const elLine2 = document.getElementById('elLine2');
-  const elRule = document.getElementById('elRule');
-  const elSub = document.getElementById('elSub');
-  const elTag = document.getElementById('elTag');
-
-  function updateTypography(t) {
-    // 标题文案已按需求移除；元素可能不存在，先判空避免报错
-    if (elEyebrow) elEyebrow.style.opacity = '0';
-    if (elLine1) elLine1.style.opacity = '0';
-    if (elLine2) elLine2.style.opacity = '0';
-    if (elRule) elRule.style.opacity = '0';
-    if (elSub) elSub.style.opacity = '0';
-    if (elTag) elTag.style.opacity = '0';
+  // 标题粒子浮现进度：13.0–15.5s 由 0 淡入到 1
+  function titleFade(t) {
+    return smoothstep(13.0, 15.5, t);
   }
 
   window.render = function(t) {
@@ -1869,6 +1943,18 @@ window.__fatal = null;
     gl.uniform1f(gl.getUniformLocation(partProg, 'uReflect'), 1.0);
     gl.drawArrays(gl.POINTS, 0, count);
 
+    // 1C. 左上角鎏金颗粒标题粒子（二维投影，跟随主粒子发光叠层）
+    const titleFadeV = titleFade(t);
+    if (titleFadeV > 0.003) {
+      gl.useProgram(partProg);
+      gl.bindVertexArray(xmasParticle.vao);
+      gl.uniform1f(gl.getUniformLocation(partProg, 'uTime'), t);
+      gl.uniform1f(gl.getUniformLocation(partProg, 'uHeight'), SH);
+      gl.uniform1f(gl.getUniformLocation(partProg, 'uAspect'), SW / SH);
+      gl.uniform1f(gl.getUniformLocation(partProg, 'uTitleFade'), titleFadeV);
+      gl.drawArrays(gl.POINTS, 0, xmasParticle.count);
+      gl.bindVertexArray(pVAO);
+    }
     // 2. Two-tier thresholded HDR bloom (crisp bright-pass threshold preserves every colorful crystal micro-spark!)
     runBlur(scene.tex, bloomA, bloomB, bloomA.w, bloomA.h, 2, 0.72, 1.7, 1.7);
     runBlur(bloomB.tex, bloomC, bloomD, bloomC.w, bloomC.h, 3, 0.0, 1.9, 1.9);
@@ -1892,7 +1978,6 @@ window.__fatal = null;
     gl.uniform1f(gl.getUniformLocation(compProg, 'uTime'), t);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-    updateTypography(t);
     gl.finish();
   };
 
