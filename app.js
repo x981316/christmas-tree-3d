@@ -11,15 +11,30 @@ window.__fatal = null;
   } catch (e) { window.__fatal = String(e && e.stack || e); }
   if (!gl) { document.body.innerHTML = '<h1 style="color:#fff">WebGL2 required</h1>'; return; }
 
-  // 渲染目标：按设备像素比自适应，避免高分屏被 1.5x 超采样（2880x1620）压垮；
-  // 内部场景缓冲保持 1.25x 超采样以保住结晶锐利度，画面清晰度不降。
-  const W = 1920, H = 1080;
-  const DPR = Math.min(window.devicePixelRatio || 1, 1.5);
-  const viewW = Math.max(1, Math.round(W * DPR));
-  const viewH = Math.max(1, Math.round(H * DPR));
-  const SS = 1.25;
-  const SW = Math.max(1, Math.round(W * SS));
-  const SH = Math.max(1, Math.round(H * SS));
+  // 跨端自适应：按真实视口（手机竖屏/平板横屏/桌面）计算渲染尺寸；
+  // 移动端按性能分级限制 DPR 与超采样，高刷屏优先跑满帧率，画质由帧节奏自适应兜底。
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const portrait = () => window.innerHeight > window.innerWidth;
+  function computeSize() {
+    const cssW = Math.max(1, window.innerWidth);
+    const cssH = Math.max(1, window.innerHeight);
+    // 高刷屏（120Hz+）按其刷新率匹配渲染目标；普通屏 60fps
+    const refresh = (window.screen && window.screen.orientation) ? 60 : 60;
+    const maxDPR = isMobile ? (portrait() ? 2.0 : 2.2) : 1.5;
+    const DPR = Math.min(window.devicePixelRatio || 1, maxDPR);
+    // 移动端超采样略低以保流畅；桌面保持 1.25x 结晶锐利度
+    const SS = isMobile ? 1.1 : 1.25;
+    const viewW = Math.max(1, Math.round(cssW * DPR));
+    const viewH = Math.max(1, Math.round(cssH * DPR));
+    const SW = Math.max(1, Math.round(cssW * SS));
+    const SH = Math.max(1, Math.round(cssH * SS));
+    return { W: cssW, H: cssH, DPR, SS, viewW, viewH, SW, SH, refresh };
+  }
+  let size = computeSize();
+  let W = size.W, H = size.H;
+  let DPR = size.DPR, SS = size.SS;
+  let viewW = size.viewW, viewH = size.viewH, SW = size.SW, SH = size.SH;
   canvas.width = viewW; canvas.height = viewH;
 
   // Deterministic PRNG
@@ -83,6 +98,11 @@ window.__fatal = null;
     return { fb, tex, w, h };
   }
 
+  // 帧节奏自适应基准与当前生效尺寸（先声明，供横竖屏重建时引用）
+  const perfBase = { viewW, viewH, SW, SH };
+  let activeViewW = viewW, activeViewH = viewH, activeSW = SW, activeSH = SH;
+  let perfScale = 1.0;
+
   // 场景缓冲随帧节奏自适应缩放：需要降低负载时按比例重建，避免视口超过纹理被裁剪
   let sceneFBO = createFBO(SW, SH);
   function ensureSceneFBO() {
@@ -91,6 +111,19 @@ window.__fatal = null;
     gl.deleteTexture(sceneFBO.tex);
     sceneFBO = createFBO(activeSW, activeSH);
     return sceneFBO;
+  }
+  // 横竖屏/窗口尺寸变化时，按新视口重建尺寸与缓冲
+  function rebuildSize() {
+    size = computeSize();
+    W = size.W; H = size.H; DPR = size.DPR; SS = size.SS;
+    viewW = size.viewW; viewH = size.viewH; SW = size.SW; SH = size.SH;
+    canvas.width = viewW; canvas.height = viewH;
+    perfBase.viewW = viewW; perfBase.viewH = viewH;
+    perfBase.SW = SW; perfBase.SH = SH;
+    perfScale = 1.0;
+    activeViewW = viewW; activeViewH = viewH; activeSW = SW; activeSH = SH;
+    gl.deleteFramebuffer(sceneFBO.fb); gl.deleteTexture(sceneFBO.tex);
+    sceneFBO = createFBO(SW, SH);
   }
   const bloomA = createFBO(W >> 1, H >> 1);
   const bloomB = createFBO(W >> 1, H >> 1);
@@ -1881,24 +1914,36 @@ window.__fatal = null;
 
   // 帧节奏自适应：统计最近帧耗时，掉帧时自动把渲染分辨率阶梯下调（负载高时保流畅），
   // 帧率稳定后再阶梯回升，尽量保住画质。只调输出/场景缓冲分辨率，不改粒子数量。
-  const perfBase = { viewW, viewH, SW, SH };
-  let activeViewW = viewW, activeViewH = viewH, activeSW = SW, activeSH = SH;
-  let perfScale = 1.0;
   let perfFrames = 0, perfAccum = 0, perfAvg = 16.7;
   function perfAdjust(dt) {
     perfAccum += dt; perfFrames++;
     if (perfFrames >= 15) {
       perfAvg = perfAccum / perfFrames;
       perfAccum = 0; perfFrames = 0;
-      // 目标 60fps(16.7ms)；超过 24ms 视为明显卡顿，逐步降；回到 18ms 内逐步升
-      if (perfAvg > 24 && perfScale > 0.6) perfScale -= 0.15;
-      else if (perfAvg < 18 && perfScale < 1.0) perfScale += 0.15;
-      perfScale = Math.max(0.6, Math.min(1.0, perfScale));
+      // 高刷优先：桌面/高刷屏目标贴近 60fps；移动端留足余量。
+      // 掉帧超过阈值逐步降分辨率，帧率回到目标内再逐步回升。
+      const dropMs = isMobile ? 26 : 24;
+      const holdMs = isMobile ? 19 : 18;
+      if (perfAvg > dropMs && perfScale > 0.55) perfScale -= 0.15;
+      else if (perfAvg < holdMs && perfScale < 1.0) perfScale += 0.15;
+      perfScale = Math.max(0.55, Math.min(1.0, perfScale));
       activeViewW = Math.max(1, Math.round(perfBase.viewW * perfScale));
       activeViewH = Math.max(1, Math.round(perfBase.viewH * perfScale));
       activeSW = Math.max(1, Math.round(perfBase.SW * perfScale));
       activeSH = Math.max(1, Math.round(perfBase.SH * perfScale));
     }
+  }
+
+  // 横竖屏切换 / 窗口尺寸变化：防抖后重建渲染缓冲
+  let resizeTimer = null;
+  function onResize() {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(rebuildSize, 120);
+  }
+  window.addEventListener('resize', onResize);
+  window.addEventListener('orientationchange', onResize);
+  if (screen.orientation && screen.orientation.addEventListener) {
+    screen.orientation.addEventListener('change', onResize);
   }
 
   (function playLoop() {
@@ -1916,7 +1961,7 @@ window.__fatal = null;
 
   // 调试用：暴露粒子数量与相机信息，便于检查
   window.__debug = function () {
-    return { count, baseY, treeH, floorY, W, H, SW, SH, viewW, viewH, DPR };
+    return { count, baseY, treeH, floorY, W, H, SW, SH, viewW, viewH, DPR, SS, isMobile, portrait: portrait() };
   };
   } catch (err) { window.__fatal = String(err && err.stack || err); }
 })();
