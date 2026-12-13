@@ -7,7 +7,7 @@ window.__fatal = null;
   const canvas = document.getElementById('gl');
   let gl;
   try {
-  gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true, alpha: false });
+  gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: false, alpha: false });
   } catch (e) { window.__fatal = String(e && e.stack || e); }
   if (!gl) { document.body.innerHTML = '<h1 style="color:#fff">WebGL2 required</h1>'; return; }
 
@@ -17,19 +17,20 @@ window.__fatal = null;
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const portrait = () => window.innerHeight > window.innerWidth;
   function computeSize() {
-    const cssW = Math.max(1, window.innerWidth);
-    const cssH = Math.max(1, window.innerHeight);
-    // 高刷屏（120Hz+）按其刷新率匹配渲染目标；普通屏 60fps
-    const refresh = (window.screen && window.screen.orientation) ? 60 : 60;
-    const maxDPR = isMobile ? (portrait() ? 2.0 : 2.2) : 1.5;
+    // iOS Safari 地址栏伸缩会改变 innerHeight，优先采用 visualViewport 稳定尺寸
+    const vv = window.visualViewport;
+    const cssW = Math.max(1, Math.round(vv ? vv.width : window.innerWidth));
+    const cssH = Math.max(1, Math.round(vv ? vv.height : window.innerHeight));
+    // 移动端 DPR 封顶适当下调，避免高分屏 GPU 过载；桌面保持锐利
+    const maxDPR = isMobile ? (portrait() ? 1.75 : 1.9) : 1.5;
     const DPR = Math.min(window.devicePixelRatio || 1, maxDPR);
-    // 移动端超采样略低以保流畅；桌面保持 1.25x 结晶锐利度
-    const SS = isMobile ? 1.1 : 1.25;
+    // 移动端超采样降到 1.0 保流畅；桌面保持 1.25x 结晶锐利度
+    const SS = isMobile ? 1.0 : 1.25;
     const viewW = Math.max(1, Math.round(cssW * DPR));
     const viewH = Math.max(1, Math.round(cssH * DPR));
     const SW = Math.max(1, Math.round(cssW * SS));
     const SH = Math.max(1, Math.round(cssH * SS));
-    return { W: cssW, H: cssH, DPR, SS, viewW, viewH, SW, SH, refresh };
+    return { W: cssW, H: cssH, DPR, SS, viewW, viewH, SW, SH, refresh: 60 };
   }
   let size = computeSize();
   let W = size.W, H = size.H;
@@ -85,18 +86,35 @@ window.__fatal = null;
   const texInternal = hasFloat ? gl.RGBA16F : gl.RGBA8;
   const texType = hasFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
   function createFBO(w, h) {
+    w = Math.max(1, w | 0); h = Math.max(1, h | 0);
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, texInternal, w, h, 0, gl.RGBA, texType, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     const fb = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.texImage2D(gl.TEXTURE_2D, 0, texInternal, w, h, 0, gl.RGBA, texType, null);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    // 部分 iOS 设备半浮点不可渲染：检测不完整则降级到 RGBA8 重建
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE && hasFloat) {
+      gl.deleteTexture(tex); gl.deleteFramebuffer(fb);
+      const tex2 = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex2);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const fb2 = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb2);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex2, 0);
+      return { fb: fb2, tex: tex2, w, h };
+    }
     return { fb, tex, w, h };
   }
+  function deleteFBO(f) { if (f) { gl.deleteFramebuffer(f.fb); gl.deleteTexture(f.tex); } }
 
   // 帧节奏自适应基准与当前生效尺寸（先声明，供横竖屏重建时引用）
   const perfBase = { viewW, viewH, SW, SH };
@@ -107,8 +125,7 @@ window.__fatal = null;
   let sceneFBO = createFBO(SW, SH);
   function ensureSceneFBO() {
     if (sceneFBO.w === activeSW && sceneFBO.h === activeSH) return sceneFBO;
-    gl.deleteFramebuffer(sceneFBO.fb);
-    gl.deleteTexture(sceneFBO.tex);
+    deleteFBO(sceneFBO);
     sceneFBO = createFBO(activeSW, activeSH);
     return sceneFBO;
   }
@@ -122,15 +139,27 @@ window.__fatal = null;
     perfBase.SW = SW; perfBase.SH = SH;
     perfScale = 1.0;
     activeViewW = viewW; activeViewH = viewH; activeSW = SW; activeSH = SH;
-    gl.deleteFramebuffer(sceneFBO.fb); gl.deleteTexture(sceneFBO.tex);
+    deleteFBO(sceneFBO);
     sceneFBO = createFBO(SW, SH);
+    rebuildPostFBOs();
   }
-  const bloomA = createFBO(W >> 1, H >> 1);
-  const bloomB = createFBO(W >> 1, H >> 1);
-  const bloomC = createFBO(W >> 2, H >> 2);
-  const bloomD = createFBO(W >> 2, H >> 2);
-  const flareA = createFBO(W >> 2, H >> 2);
-  const flareB = createFBO(W >> 2, H >> 2);
+  // 辉光/光晕缓冲按场景超采样尺寸创建，避免按 CSS 像素导致采样错配分块
+  let bloomA = createFBO(SW >> 1, SH >> 1);
+  let bloomB = createFBO(SW >> 1, SH >> 1);
+  let bloomC = createFBO(SW >> 2, SH >> 2);
+  let bloomD = createFBO(SW >> 2, SH >> 2);
+  let flareA = createFBO(SW >> 2, SH >> 2);
+  let flareB = createFBO(SW >> 2, SH >> 2);
+  function rebuildPostFBOs() {
+    deleteFBO(bloomA); deleteFBO(bloomB); deleteFBO(bloomC);
+    deleteFBO(bloomD); deleteFBO(flareA); deleteFBO(flareB);
+    bloomA = createFBO(SW >> 1, SH >> 1);
+    bloomB = createFBO(SW >> 1, SH >> 1);
+    bloomC = createFBO(SW >> 2, SH >> 2);
+    bloomD = createFBO(SW >> 2, SH >> 2);
+    flareA = createFBO(SW >> 2, SH >> 2);
+    flareB = createFBO(SW >> 2, SH >> 2);
+  }
 
   const quadVAO = gl.createVertexArray();
   gl.bindVertexArray(quadVAO);
@@ -1962,7 +1991,7 @@ window.__fatal = null;
 
     // 3. 超采样降采样 + ACES 色调映射 + 防色带抖动 -> 屏幕分辨率
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, activeViewW, activeViewH);
+    gl.viewport(0, 0, canvas.width, canvas.height);
     gl.disable(gl.BLEND);
     gl.useProgram(compProg);
     gl.bindVertexArray(quadVAO);
@@ -1977,8 +2006,6 @@ window.__fatal = null;
     gl.uniform2f(gl.getUniformLocation(compProg, 'uInvScene'), 1.0 / SW, 1.0 / SH);
     gl.uniform1f(gl.getUniformLocation(compProg, 'uTime'), t);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-
-    gl.finish();
   };
 
   document.fonts.ready.then(() => {
@@ -2022,17 +2049,20 @@ window.__fatal = null;
     if (perfFrames >= 15) {
       perfAvg = perfAccum / perfFrames;
       perfAccum = 0; perfFrames = 0;
-      // 高刷优先：桌面/高刷屏目标贴近 60fps；移动端留足余量。
-      // 掉帧超过阈值逐步降分辨率，帧率回到目标内再逐步回升。
-      const dropMs = isMobile ? 26 : 24;
-      const holdMs = isMobile ? 19 : 18;
-      if (perfAvg > dropMs && perfScale > 0.55) perfScale -= 0.15;
+      // 高刷优先：桌面/高刷屏目标贴近 60fps；移动端留足余量、降负载更积极。
+      const dropMs = isMobile ? 24 : 24;
+      const holdMs = isMobile ? 17 : 18;
+      const minScale = isMobile ? 0.5 : 0.55;
+      if (perfAvg > dropMs && perfScale > minScale) perfScale -= 0.18;
       else if (perfAvg < holdMs && perfScale < 1.0) perfScale += 0.15;
-      perfScale = Math.max(0.55, Math.min(1.0, perfScale));
+      perfScale = Math.max(minScale, Math.min(1.0, perfScale));
       activeViewW = Math.max(1, Math.round(perfBase.viewW * perfScale));
       activeViewH = Math.max(1, Math.round(perfBase.viewH * perfScale));
       activeSW = Math.max(1, Math.round(perfBase.SW * perfScale));
       activeSH = Math.max(1, Math.round(perfBase.SH * perfScale));
+      // 输出后备存储跟随输出视口，避免视口小于画布后备导致黑边分块
+      if (canvas.width !== activeViewW) canvas.width = activeViewW;
+      if (canvas.height !== activeViewH) canvas.height = activeViewH;
     }
   }
 
@@ -2040,10 +2070,11 @@ window.__fatal = null;
   let resizeTimer = null;
   function onResize() {
     if (resizeTimer) clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(rebuildSize, 120);
+    resizeTimer = setTimeout(rebuildSize, 180);
   }
   window.addEventListener('resize', onResize);
   window.addEventListener('orientationchange', onResize);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize);
   if (screen.orientation && screen.orientation.addEventListener) {
     screen.orientation.addEventListener('change', onResize);
   }
