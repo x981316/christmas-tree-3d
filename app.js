@@ -1901,16 +1901,33 @@ window.__fatal = null;
     window.ready = true;
   });
 
-  // 浏览器实时播放：按时间轴逐帧驱动开场动画，18s 后进入永续环绕流动，不停止
+  // 背景音乐：预加载压缩 MP3，解锁后自动从头播放并无缝循环；
+  // 监听 ended 兜底重播，避免个别浏览器 loop 不生效导致停住。
   let bgm = null;
+  let bgmStarted = false;
   function ensureBgm() {
     if (bgm) return;
-    bgm = new Audio('mix_final_v10.wav');
+    bgm = new Audio('mix_final_v10.mp3');
+    bgm.preload = 'auto';
     bgm.loop = true;
-    bgm.volume = 0.9;
-    bgm.play().catch(() => { /* 浏览器自动播放被拦截时，点击页面后再播 */ });
+    bgm.volume = 0.85;
+    bgm.addEventListener('ended', () => { try { bgm.currentTime = 0; bgm.play().catch(() => {}); } catch (e) {} });
+    bgm.play().catch(() => { /* 自动播放被拦截：等待用户交互后再播 */ });
   }
-  window.addEventListener('pointerdown', ensureBgm, { once: true });
+  function startBgm() {
+    if (bgmStarted) return;
+    if (!bgm) ensureBgm();
+    bgmStarted = true;
+    bgm.play().catch(() => {});
+  }
+  // 浏览器自动播放策略：首次点击/触摸/键盘任意交互后即开始播放
+  window.addEventListener('pointerdown', startBgm, { once: true });
+  window.addEventListener('keydown', startBgm, { once: true });
+  window.addEventListener('touchend', startBgm, { once: true });
+  // 页面可见性恢复时若被挂起，自动续播，避免切回后断续
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && bgm && bgm.paused) bgm.play().catch(() => {});
+  });
 
   // 帧节奏自适应：统计最近帧耗时，掉帧时自动把渲染分辨率阶梯下调（负载高时保流畅），
   // 帧率稳定后再阶梯回升，尽量保住画质。只调输出/场景缓冲分辨率，不改粒子数量。
