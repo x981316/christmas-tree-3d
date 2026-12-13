@@ -1753,8 +1753,13 @@ window.__fatal = null;
   const elTag = document.getElementById('elTag');
 
   function updateTypography(t) {
-    // 标题文案已按需求移除，保留空函数避免调用报错
-    return;
+    // 标题文案已按需求移除；元素可能不存在，先判空避免报错
+    if (elEyebrow) elEyebrow.style.opacity = '0';
+    if (elLine1) elLine1.style.opacity = '0';
+    if (elLine2) elLine2.style.opacity = '0';
+    if (elRule) elRule.style.opacity = '0';
+    if (elSub) elSub.style.opacity = '0';
+    if (elTag) elTag.style.opacity = '0';
   }
 
   window.render = function(t) {
