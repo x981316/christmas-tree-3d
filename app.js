@@ -11,10 +11,16 @@ window.__fatal = null;
   } catch (e) { window.__fatal = String(e && e.stack || e); }
   if (!gl) { document.body.innerHTML = '<h1 style="color:#fff">WebGL2 required</h1>'; return; }
 
-  // Output 1920x1080, Internal 1.5x Supersampled HDR Rendering (2880x1620) for razor-sharp master quality!
+  // 渲染目标：按设备像素比自适应，避免高分屏被 1.5x 超采样（2880x1620）压垮；
+  // 内部场景缓冲保持 1.25x 超采样以保住结晶锐利度，画面清晰度不降。
   const W = 1920, H = 1080;
-  const SW = 2880, SH = 1620;
-  canvas.width = W; canvas.height = H;
+  const DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+  const viewW = Math.max(1, Math.round(W * DPR));
+  const viewH = Math.max(1, Math.round(H * DPR));
+  const SS = 1.25;
+  const SW = Math.max(1, Math.round(W * SS));
+  const SH = Math.max(1, Math.round(H * SS));
+  canvas.width = viewW; canvas.height = viewH;
 
   // Deterministic PRNG
   function mulberry32(a) {
@@ -77,7 +83,15 @@ window.__fatal = null;
     return { fb, tex, w, h };
   }
 
-  const sceneFBO = createFBO(SW, SH);
+  // 场景缓冲随帧节奏自适应缩放：需要降低负载时按比例重建，避免视口超过纹理被裁剪
+  let sceneFBO = createFBO(SW, SH);
+  function ensureSceneFBO() {
+    if (sceneFBO.w === activeSW && sceneFBO.h === activeSH) return sceneFBO;
+    gl.deleteFramebuffer(sceneFBO.fb);
+    gl.deleteTexture(sceneFBO.tex);
+    sceneFBO = createFBO(activeSW, activeSH);
+    return sceneFBO;
+  }
   const bloomA = createFBO(W >> 1, H >> 1);
   const bloomB = createFBO(W >> 1, H >> 1);
   const bloomC = createFBO(W >> 2, H >> 2);
@@ -1772,13 +1786,17 @@ window.__fatal = null;
     const beatWeight = t < 1.0 ? 0.25 : (t < 6.2 ? 0.58 : (t < 7.98 ? 0.12 : (t < 16.5 ? 1.0 : 0.42)));
     const beatPulse = beatRaw * beatWeight;
 
+    // 场景缓冲与输出分辨率随帧节奏自适应（perfScale）
+    const SW = activeSW, SH = activeSH;
+    const scene = ensureSceneFBO();
+
     const energy = smoothstep(0.95, 2.5, t) * 0.45 + smoothstep(2.5, 8.0, t) * 0.55;
     let flash = 0.0;
     if (t >= 1.0 && t < 1.9) flash += Math.exp(-(t - 1.0) * 6.5) * 0.58;
     if (t >= 8.0 && t < 9.2) flash += Math.exp(-(t - 8.0) * 5.2) * 0.68;
 
-    // 1. Render full scene into 1.5x SUPERSAMPLED HDR FBO (2880x1620)!
-    gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFBO.fb);
+    // 1. Render full scene into supersampled HDR FBO
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fb);
     gl.viewport(0, 0, SW, SH);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
@@ -1819,17 +1837,17 @@ window.__fatal = null;
     gl.drawArrays(gl.POINTS, 0, count);
 
     // 2. Two-tier thresholded HDR bloom (crisp bright-pass threshold preserves every colorful crystal micro-spark!)
-    runBlur(sceneFBO.tex, bloomA, bloomB, bloomA.w, bloomA.h, 2, 0.72, 1.7, 1.7);
+    runBlur(scene.tex, bloomA, bloomB, bloomA.w, bloomA.h, 2, 0.72, 1.7, 1.7);
     runBlur(bloomB.tex, bloomC, bloomD, bloomC.w, bloomC.h, 3, 0.0, 1.9, 1.9);
-    const flareTex = runAnamorphicFlare(sceneFBO.tex);
+    const flareTex = runAnamorphicFlare(scene.tex);
 
-    // 3. Final 1.5x Supersampled Downsample + ACES Tonemap + Anti-Banding Dithering -> 1920x1080 Screen!
+    // 3. 超采样降采样 + ACES 色调映射 + 防色带抖动 -> 屏幕分辨率
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, W, H);
+    gl.viewport(0, 0, activeViewW, activeViewH);
     gl.disable(gl.BLEND);
     gl.useProgram(compProg);
     gl.bindVertexArray(quadVAO);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sceneFBO.tex);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, scene.tex);
     gl.uniform1i(gl.getUniformLocation(compProg, 'uScene'), 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, bloomB.tex);
     gl.uniform1i(gl.getUniformLocation(compProg, 'uBloom1'), 1);
@@ -1860,9 +1878,35 @@ window.__fatal = null;
     bgm.play().catch(() => { /* 浏览器自动播放被拦截时，点击页面后再播 */ });
   }
   window.addEventListener('pointerdown', ensureBgm, { once: true });
+
+  // 帧节奏自适应：统计最近帧耗时，掉帧时自动把渲染分辨率阶梯下调（负载高时保流畅），
+  // 帧率稳定后再阶梯回升，尽量保住画质。只调输出/场景缓冲分辨率，不改粒子数量。
+  const perfBase = { viewW, viewH, SW, SH };
+  let activeViewW = viewW, activeViewH = viewH, activeSW = SW, activeSH = SH;
+  let perfScale = 1.0;
+  let perfFrames = 0, perfAccum = 0, perfAvg = 16.7;
+  function perfAdjust(dt) {
+    perfAccum += dt; perfFrames++;
+    if (perfFrames >= 15) {
+      perfAvg = perfAccum / perfFrames;
+      perfAccum = 0; perfFrames = 0;
+      // 目标 60fps(16.7ms)；超过 24ms 视为明显卡顿，逐步降；回到 18ms 内逐步升
+      if (perfAvg > 24 && perfScale > 0.6) perfScale -= 0.15;
+      else if (perfAvg < 18 && perfScale < 1.0) perfScale += 0.15;
+      perfScale = Math.max(0.6, Math.min(1.0, perfScale));
+      activeViewW = Math.max(1, Math.round(perfBase.viewW * perfScale));
+      activeViewH = Math.max(1, Math.round(perfBase.viewH * perfScale));
+      activeSW = Math.max(1, Math.round(perfBase.SW * perfScale));
+      activeSH = Math.max(1, Math.round(perfBase.SH * perfScale));
+    }
+  }
+
   (function playLoop() {
     const start = performance.now();
+    let last = start;
     function frame(now) {
+      const dt = now - last; last = now;
+      perfAdjust(dt);
       const t = (now - start) / 1000;
       if (typeof window.render === 'function') window.render(t);
       requestAnimationFrame(frame);
@@ -1872,7 +1916,7 @@ window.__fatal = null;
 
   // 调试用：暴露粒子数量与相机信息，便于检查
   window.__debug = function () {
-    return { count, baseY, treeH, floorY, W, H, SW, SH };
+    return { count, baseY, treeH, floorY, W, H, SW, SH, viewW, viewH, DPR };
   };
   } catch (err) { window.__fatal = String(err && err.stack || err); }
 })();
