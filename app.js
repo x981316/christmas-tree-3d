@@ -339,7 +339,7 @@ window.__fatal = null;
       if (kind > 12.5) {
         float px = aPos.x, py = aPos.y;
         // 布局：左上角，保留安全边距；两行文字占画面左上区域
-        float left = 0.075, topPad = 0.10;
+        float left = 0.045, topPad = 0.10;
         float boxW = 0.52, boxH = 0.30;
         vec2 ndc = vec2(left + px * boxW, (1.0 - topPad) - py * boxH) * 2.0 - 1.0;
         ndc.x /= uAspect;
@@ -352,7 +352,7 @@ window.__fatal = null;
         vKind = kind;
         vAlpha = alpha * uTitleFade;
         // 轻微呼吸闪烁
-        gl_PointSize = sz * uHeight * 0.9 * (0.85 + 0.3 * sin(uTime * 2.0 + aux * 6.2831));
+        gl_PointSize = sz * uHeight * 0.72 * (0.85 + 0.3 * sin(uTime * 2.0 + aux * 6.2831));
         return;
       }
 
@@ -1657,14 +1657,14 @@ window.__fatal = null;
     const px = [], pc = [], pm = [];
     const r = mulberry32(20261225);
     // 在遮罩笔画区域撒粒子：覆盖全部笔画，密度按画布面积估算
-    const density = 11; // 每 11 像素采样一个点（密度越高字越饱满）
+    const density = 7; // 每 7 像素采样一个点（密度越高字越饱满）
     for (let y = 0; y < H2; y += density) {
       for (let x = 0; x < W2; x += density) {
         const idx = (y * W2 + x) * 4;
         if (mask[idx + 3] > 128) {
-          // 笔画内加随机抖动，呈现颗粒松散感
-          const jx = (r() - 0.5) * density;
-          const jy = (r() - 0.5) * density;
+          // 笔画内加轻微随机抖动，颗粒更细腻
+          const jx = (r() - 0.5) * density * 0.6;
+          const jy = (r() - 0.5) * density * 0.6;
           const nx = (x + jx) / W2;   // 0..1
           const ny = (y + jy) / H2;
           px.push(nx, ny, 0);
@@ -1673,7 +1673,7 @@ window.__fatal = null;
           if (g < 0.66) { pc.push(1.0, 0.78, 0.26); }
           else if (g < 0.88) { pc.push(1.0, 0.92, 0.62); }
           else { pc.push(1.0, 0.98, 0.92); }
-          pm.push(0.020 + r() * 0.030, r(), 13.0, r());
+          pm.push(0.011 + r() * 0.016, r(), 13.0, r());
         }
       }
     }
