@@ -1907,7 +1907,7 @@ window.__fatal = null;
   let bgmStarted = false;
   function ensureBgm() {
     if (bgm) return;
-    bgm = new Audio('mix_final_v10.mp3');
+    bgm = new Audio('mix_final_loop.mp3');
     bgm.preload = 'auto';
     bgm.loop = true;
     bgm.volume = 0.85;
